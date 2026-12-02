@@ -7,8 +7,13 @@ export const validateEditProfile = (req) => {
     "firstName",
     "lastName",
     "age",
+    "interests",
+    "job",
+    "location",
+    "relationshipGoal",
     "gender",
     "photoUrl",
+    "photoUrls",
     "skills",
     "bio",
     "githubUrl",
@@ -16,14 +21,35 @@ export const validateEditProfile = (req) => {
     "projects",
     "collaborationRoles",
     "availability",
-    "profilePrompts"
+    "profilePrompts",
   ];
 
   const isEditAllowed = Object.keys(data).every((key) =>
-    allowedFields.includes(key)
+    allowedFields.includes(key),
   );
 
-  return isEditAllowed ? null : "Invalid fields in profile update";
+  if (!isEditAllowed) return "Invalid fields in profile update";
+  if (
+    "interests" in data &&
+    (!Array.isArray(data.interests) ||
+      data.interests.some((item) => typeof item !== "string"))
+  )
+    return "Interests must be a list of text values";
+  for (const field of ["job", "location", "relationshipGoal"]) {
+    if (field in data && typeof data[field] !== "string")
+      return `${field} must be text`;
+  }
+  if (
+    "age" in data &&
+    data.age !== null &&
+    data.age !== "" &&
+    (typeof data.age !== "number" ||
+      !Number.isInteger(data.age) ||
+      data.age < 1 ||
+      data.age > 120)
+  )
+    return "Age must be a whole number between 1 and 120";
+  return null;
 };
 
 export const validatePasswordUpdate = async (req) => {
@@ -48,9 +74,8 @@ export const validatePasswordUpdate = async (req) => {
     "+password",
   );
 
-  const isExisistingPasswordValid = await loggedInUser.comparePassword(
-    existingPassword
-  );
+  const isExisistingPasswordValid =
+    await loggedInUser.comparePassword(existingPassword);
 
   if (!isExisistingPasswordValid) {
     return "Existing password is incorrect";

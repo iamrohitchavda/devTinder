@@ -28,6 +28,11 @@ const errorHandler = (error, req, res, next) => {
     message = "Invalid JSON request body";
   }
 
+  if (error.type === "entity.too.large") {
+    statusCode = 413;
+    message = "Image must be smaller than 1.5 MB";
+  }
+
   if (statusCode === 500) {
     console.error(error);
   }

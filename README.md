@@ -22,3 +22,7 @@ AWS SES credentials and region are required for email delivery. Use `npm test` t
 Chats store participants and settings. Messages are separate documents linked by `chatId`. This schema assumes a fresh database; it does not migrate older embedded messages.
 
 Ensure MongoDB indexes are created in production. Reminders run daily at 08:00 in the server timezone; run the scheduler on one application instance.
+
+## Chat images
+
+Create a Cloudinary account and add `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` to the backend environment. Chat and profile images are limited to 1.5 MB each and uploaded to Cloudinary; profiles support up to three photos. message documents store their URLs. Cloudinary image URLs are public to anyone who has the link.

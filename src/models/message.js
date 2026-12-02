@@ -8,11 +8,6 @@ const messageSchema = new mongoose.Schema(
       trim: true,
       maxlength: 2000,
     },
-    imageData: {
-      type: String,
-      default: null,
-      maxlength: 2100000,
-    },
     mediaUrl: {
       type: String,
       default: null,

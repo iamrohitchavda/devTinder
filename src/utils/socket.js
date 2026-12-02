@@ -145,106 +145,105 @@ export const initalizeSocket = (server) => {
 
       return broadcastPresence();
     });
-    registerSocketHandler("sendMessage", async ({ text, imageData, mediaUrl, receiverId }) => {
-      try {
-        const hasText = typeof text === "string" && text.trim();
-        const isValidImage =
-          typeof imageData === "string" &&
-          /^data:image\/(jpeg|png|webp|gif);base64,/.test(imageData) &&
-          imageData.length <= 2100000;
-        const isValidMediaUrl =
-          typeof mediaUrl === "string" &&
-          /^https?:\/\/[^\s]+$/i.test(mediaUrl) &&
-          mediaUrl.length <= 2048;
+    registerSocketHandler(
+      "sendMessage",
+      async ({ text, mediaUrl, receiverId }) => {
+        try {
+          const hasText = typeof text === "string" && text.trim();
+          const isValidMediaUrl =
+            typeof mediaUrl === "string" &&
+            /^https?:\/\/[^\s]+$/i.test(mediaUrl) &&
+            mediaUrl.length <= 2048;
 
+          if (
+            !mongoose.isValidObjectId(receiverId) ||
+            (!hasText && !isValidMediaUrl) ||
+            (typeof text === "string" && text.length > 2000) ||
+            (mediaUrl && !isValidMediaUrl)
+          ) {
+            return socket.emit("chat-error", {
+              message: "Send text or an image up to 1.5 MB.",
+            });
+          }
+
+          if (!(await areAcceptedConnections(senderId, receiverId))) {
+            return socket.emit("chat-error", {
+              message: "You can only chat with accepted connections.",
+            });
+          }
+
+          let chat = await Chat.findOne({
+            participants: { $all: [senderId, receiverId] },
+          });
+
+          if (!chat) {
+            chat = await Chat.create({
+              participants: [senderId, receiverId],
+            });
+          }
+
+          const message = await Message.create({
+            chatId: chat._id,
+            text: hasText ? text.trim() : "",
+            mediaUrl: isValidMediaUrl ? mediaUrl : null,
+            senderId,
+            receiverId,
+          });
+
+          const roomId = getHashedRoomId(senderId, receiverId);
+          io.to(roomId).emit("messageReceived", {
+            _id: message._id,
+            text: message.text,
+            mediaUrl: message.mediaUrl,
+            senderId,
+            createdAt: message.createdAt,
+            receiverId,
+            senderName: socket.data.user.name,
+          });
+        } catch (error) {
+          console.error("Message send failed:", error);
+          socket.emit("chat-error", {
+            message: "Unable to send message. Please try again.",
+          });
+        }
+      },
+    );
+
+    registerSocketHandler(
+      "markMessageDelivered",
+      async ({ messageId, receiverId }) => {
         if (
+          !mongoose.isValidObjectId(messageId) ||
           !mongoose.isValidObjectId(receiverId) ||
-          (!hasText && !isValidImage && !isValidMediaUrl) ||
-          (typeof text === "string" && text.length > 2000) ||
-          (imageData && !isValidImage) ||
-          (mediaUrl && !isValidMediaUrl)
+          !(await areAcceptedConnections(senderId, receiverId))
         ) {
-          return socket.emit("chat-error", {
-            message: "Send text or an image up to 1.5 MB.",
-          });
+          return;
         }
 
-        if (!(await areAcceptedConnections(senderId, receiverId))) {
-          return socket.emit("chat-error", {
-            message: "You can only chat with accepted connections.",
-          });
-        }
-
-        let chat = await Chat.findOne({
+        const chat = await Chat.findOne({
           participants: { $all: [senderId, receiverId] },
         });
+        const message =
+          chat && (await Message.findOne({ _id: messageId, chatId: chat._id }));
 
-        if (!chat) {
-          chat = await Chat.create({
-            participants: [senderId, receiverId],
-          });
+        // Only the intended recipient can confirm delivery of a message.
+        if (
+          !message ||
+          message.receiverId.toString() !== senderId ||
+          message.senderId.toString() !== receiverId ||
+          message.deliveredAt
+        ) {
+          return;
         }
 
-        const message = await Message.create({
-          chatId: chat._id,
-          text: hasText ? text.trim() : "",
-          imageData: isValidImage ? imageData : null,
-          mediaUrl: isValidMediaUrl ? mediaUrl : null,
-          senderId,
-          receiverId,
+        message.deliveredAt = new Date();
+        await message.save();
+        io.to(getHashedRoomId(senderId, receiverId)).emit("messageDelivered", {
+          messageId,
+          deliveredAt: message.deliveredAt,
         });
-
-        const roomId = getHashedRoomId(senderId, receiverId);
-        io.to(roomId).emit("messageReceived", {
-          _id: message._id,
-          text: message.text,
-          imageData: message.imageData,
-          mediaUrl: message.mediaUrl,
-          senderId,
-          createdAt: message.createdAt,
-          receiverId,
-          senderName: socket.data.user.name,
-        });
-      } catch (error) {
-        console.error("Message send failed:", error);
-        socket.emit("chat-error", {
-          message: "Unable to send message. Please try again.",
-        });
-      }
-    });
-
-    registerSocketHandler("markMessageDelivered", async ({ messageId, receiverId }) => {
-      if (
-        !mongoose.isValidObjectId(messageId) ||
-        !mongoose.isValidObjectId(receiverId) ||
-        !(await areAcceptedConnections(senderId, receiverId))
-      ) {
-        return;
-      }
-
-      const chat = await Chat.findOne({
-        participants: { $all: [senderId, receiverId] },
-      });
-      const message =
-        chat && (await Message.findOne({ _id: messageId, chatId: chat._id }));
-
-      // Only the intended recipient can confirm delivery of a message.
-      if (
-        !message ||
-        message.receiverId.toString() !== senderId ||
-        message.senderId.toString() !== receiverId ||
-        message.deliveredAt
-      ) {
-        return;
-      }
-
-      message.deliveredAt = new Date();
-      await message.save();
-      io.to(getHashedRoomId(senderId, receiverId)).emit("messageDelivered", {
-        messageId,
-        deliveredAt: message.deliveredAt,
-      });
-    });
+      },
+    );
 
     registerSocketHandler("typingStart", async ({ receiverId }) => {
       if (
