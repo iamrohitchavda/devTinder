@@ -27,9 +27,8 @@ export const userConnections = async (req, res) => {
 
 export const feed = async (req, res) => {
     const loggedInUser = req.user;
-    const page = parseInt(req.query.page) || 1;
-    let limit = parseInt(req.query.limit) || 10;
-    if (limit > 50) limit = 50;
+    const page = Math.max(Number.parseInt(req.query.page, 10) || 1, 1);
+    const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 10, 1), 50);
     const skip = (page - 1) * limit;
 
     const connectionRequestsSent = await ConnectionRequest.find({
@@ -55,6 +54,7 @@ export const feed = async (req, res) => {
       ]
     })
       .select(PUBLIC_USER_FIELDS)
+      .sort({ _id: 1 })
       .skip(skip)
       .limit(limit);
 

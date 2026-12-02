@@ -1,41 +1,30 @@
 import cron from "node-cron";
 import ConnectionRequest from "../models/connectionRequest.js";
-import { startOfDay, subDays, endOfDay } from "date-fns";
+import { startOfDay, subDays } from "date-fns";
 import { sendEmail } from "./sendEmail.js";
 
-cron.schedule("0 8 * * * *", async () => {
-  // send the email to all people who get request the previousday
-
+// Run once a day at 08:00 in the server's timezone.
+cron.schedule("0 8 * * *", async () => {
   try {
-    const yesterdayDate = subDays(new Date(), 1);
-
-    const yesterdayStart = startOfDay(yesterdayDate);
-    const yesterdayEnd = endOfDay(yesterdayDate);
-
-    const pendingRequest = await ConnectionRequest.find({
+    const today = startOfDay(new Date());
+    const requests = await ConnectionRequest.find({
       status: "interested",
-      createdAt: {
-        $gte: yesterdayStart,
-        $lt: yesterdayEnd,
-      },
-    }).populate("fromUserId toUserId");
+      createdAt: { $gte: subDays(today, 1), $lt: today },
+    }).populate("toUserId", "email");
 
-    const listOfEmails = [
-      ...new Set(pendingRequest.map((i) => i.toUserId.email)),
-    ];
-
-    for (const email of listOfEmails) {
+    const counts = new Map();
+    for (const request of requests) {
+      const email = request.toUserId?.email;
+      if (email) counts.set(email, (counts.get(email) || 0) + 1);
+    }
+    for (const [email, count] of counts) {
       try {
-        await sendEmail(
-          email,
-          "New Connection Request",
-          `You got ${pendingRequest.length} new connection requests`,
-        );
-      } catch (err) {
-        console.log("Email Error: ", err.message);
+        await sendEmail(email, "New Connection Requests", `You got ${count} new connection requests`);
+      } catch (error) {
+        console.error("Reminder email failed:", error.message);
       }
     }
   } catch (error) {
-    console.error(error);
+    console.error("Connection reminders failed:", error);
   }
 });

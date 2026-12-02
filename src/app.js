@@ -1,4 +1,5 @@
 import "./config/env.js";
+import { allowedOrigins } from "./config/cors.js";
 import express from "express";
 import connectDB from "./config/db.js";
 import cookieParser from "cookie-parser";
@@ -17,9 +18,9 @@ console.log(`starting in ${process.env.NODE_ENV} mode`);
 
 app.use(
   cors({
-    origin: "http://localhost:5173",
-    credentials: true
-  })
+    origin: allowedOrigins,
+    credentials: true,
+  }),
 );
 app.use(express.json());
 app.use(cookieParser());
@@ -30,11 +31,11 @@ app.use((req, res, next) => next(new AppError("Route not found", 404)));
 
 app.use(errorHandler);
 
-// instead of express creates server and hide it , we manually create the server and attach the express app and socket both in it and listen to that together
+// Express and Socket.IO share one HTTP server.
 const server = http.createServer(app);
 initalizeSocket(server);
 
-//! TIP: Connect to the database first and then start the server
+// Start accepting connections only after MongoDB is ready.
 
 connectDB()
   .then(() => {

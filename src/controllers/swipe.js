@@ -69,7 +69,14 @@ export const swipeDeveloper = async (req, res, next) => {
       toUserId,
       status,
     });
-    const data = await connectionRequest.save();
+    let data;
+    try {
+      data = await connectionRequest.save();
+    } catch (error) {
+      // A concurrent opposite swipe may have created the pair first.
+      if (error.code !== 11000) throw error;
+      return swipeDeveloper(req, res, next);
+    }
 
     try {
       status.includes("interested") &&

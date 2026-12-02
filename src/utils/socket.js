@@ -1,3 +1,5 @@
+import Message from "../models/message.js";
+import { allowedOrigins } from "../config/cors.js";
 import { Server } from "socket.io";
 import crypto from "crypto";
 import Chat from "../models/chat.js";
@@ -50,12 +52,31 @@ export const initalizeSocket = (server) => {
   io = new Server(server, {
     maxHttpBufferSize: 2100000,
     cors: {
-      origin: "http://localhost:5173",
+      origin: allowedOrigins,
       credentials: true,
     },
   });
 
   const userOnlineList = new Map();
+  const broadcastPresence = async () => {
+    for (const userId of userOnlineList.keys()) {
+      const connections = await ConnectionRequest.find({
+        status: "accepted",
+        $or: [{ fromUserId: userId }, { toUserId: userId }],
+      });
+      const visible = {};
+      for (const connection of connections) {
+        const partnerId =
+          String(connection.fromUserId) === userId
+            ? String(connection.toUserId)
+            : String(connection.fromUserId);
+        if (userOnlineList.has(partnerId)) visible[partnerId] = true;
+      }
+      io.to(`user:${userId}`).emit("status-changed", {
+        userOnlineList: visible,
+      });
+    }
+  };
 
   io.use(async (socket, next) => {
     try {
@@ -81,18 +102,33 @@ export const initalizeSocket = (server) => {
   });
 
   io.on("connection", (socket) => {
+    // Socket.IO does not forward rejected event promises to Express.
+    const registerSocketHandler = (event, handler) => {
+      socket.on(event, async (...args) => {
+        try {
+          await handler(...args);
+        } catch (error) {
+          console.error(`Socket event ${event} failed:`, error);
+          socket.emit("chat-error", {
+            message: "Unable to complete this action. Please try again.",
+          });
+        }
+      });
+    };
     const senderId = socket.data.user.id;
+    const markOnline = () => {
+      const sockets = userOnlineList.get(senderId) || new Set();
+      sockets.add(socket.id);
+      userOnlineList.set(senderId, sockets);
+    };
     socket.join(`user:${senderId}`);
 
-    socket.on("goOnline", () => {
-      userOnlineList.set(senderId, socket.id);
-      // Immediately broadcast to ALL clients that this user has come online!
-      io.emit("status-changed", {
-        userOnlineList: Object.fromEntries(userOnlineList),
-      });
+    registerSocketHandler("goOnline", () => {
+      markOnline();
+      return broadcastPresence();
     });
 
-    socket.on("joinChat", async ({ receiverId }) => {
+    registerSocketHandler("joinChat", async ({ receiverId }) => {
       if (!mongoose.isValidObjectId(receiverId)) {
         return socket.emit("chat-error", { message: "Invalid receiver ID" });
       }
@@ -105,84 +141,79 @@ export const initalizeSocket = (server) => {
 
       const roomId = getHashedRoomId(senderId, receiverId);
       socket.join(roomId);
-      userOnlineList.set(senderId, socket.id);
+      markOnline();
 
-      io.to(roomId).emit("status-changed", {
-        userOnlineList: Object.fromEntries(userOnlineList),
-      });
+      return broadcastPresence();
     });
-    socket.on(
-      "sendMessage",
-      async ({ text, imageData, mediaUrl, receiverId }) => {
-        try {
-          const hasText = typeof text === "string" && text.trim();
-          const isValidImage =
-            typeof imageData === "string" &&
-            /^data:image\/(jpeg|png|webp|gif);base64,/.test(imageData) &&
-            imageData.length <= 2100000;
-          const isValidMediaUrl =
-            typeof mediaUrl === "string" &&
-            /^https?:\/\/[^\s]+$/i.test(mediaUrl) &&
-            mediaUrl.length <= 2048;
+    registerSocketHandler("sendMessage", async ({ text, imageData, mediaUrl, receiverId }) => {
+      try {
+        const hasText = typeof text === "string" && text.trim();
+        const isValidImage =
+          typeof imageData === "string" &&
+          /^data:image\/(jpeg|png|webp|gif);base64,/.test(imageData) &&
+          imageData.length <= 2100000;
+        const isValidMediaUrl =
+          typeof mediaUrl === "string" &&
+          /^https?:\/\/[^\s]+$/i.test(mediaUrl) &&
+          mediaUrl.length <= 2048;
 
-          if (
-            !mongoose.isValidObjectId(receiverId) ||
-            (!hasText && !isValidImage && !isValidMediaUrl) ||
-            (typeof text === "string" && text.length > 2000) ||
-            (imageData && !isValidImage) ||
-            (mediaUrl && !isValidMediaUrl)
-          ) {
-            return socket.emit("chat-error", {
-              message: "Send text or an image up to 1.5 MB.",
-            });
-          }
-
-          if (!(await areAcceptedConnections(senderId, receiverId))) {
-            return socket.emit("chat-error", {
-              message: "You can only chat with accepted connections.",
-            });
-          }
-
-          let chat = await Chat.findOne({
-            participants: { $all: [senderId, receiverId] },
+        if (
+          !mongoose.isValidObjectId(receiverId) ||
+          (!hasText && !isValidImage && !isValidMediaUrl) ||
+          (typeof text === "string" && text.length > 2000) ||
+          (imageData && !isValidImage) ||
+          (mediaUrl && !isValidMediaUrl)
+        ) {
+          return socket.emit("chat-error", {
+            message: "Send text or an image up to 1.5 MB.",
           });
-
-          if (!chat) {
-            chat = new Chat({
-              participants: [senderId, receiverId],
-              messages: [],
-            });
-          }
-
-          chat.messages.push({
-            text: hasText ? text.trim() : "",
-            imageData: isValidImage ? imageData : null,
-            mediaUrl: isValidMediaUrl ? mediaUrl : null,
-            senderId,
-            receiverId,
-          });
-
-          await chat.save();
-          const message = chat.messages.at(-1);
-
-          const roomId = getHashedRoomId(senderId, receiverId);
-          io.to(roomId).emit("messageReceived", {
-            _id: message._id,
-            text: message.text,
-            imageData: message.imageData,
-            mediaUrl: message.mediaUrl,
-            senderId,
-            createdAt: message.createdAt,
-            receiverId,
-            senderName: socket.data.user.name,
-          });
-        } catch (error) {
-          console.log("error while sending message", error.message);
         }
-      },
-    );
 
-    socket.on("markMessageDelivered", async ({ messageId, receiverId }) => {
+        if (!(await areAcceptedConnections(senderId, receiverId))) {
+          return socket.emit("chat-error", {
+            message: "You can only chat with accepted connections.",
+          });
+        }
+
+        let chat = await Chat.findOne({
+          participants: { $all: [senderId, receiverId] },
+        });
+
+        if (!chat) {
+          chat = await Chat.create({
+            participants: [senderId, receiverId],
+          });
+        }
+
+        const message = await Message.create({
+          chatId: chat._id,
+          text: hasText ? text.trim() : "",
+          imageData: isValidImage ? imageData : null,
+          mediaUrl: isValidMediaUrl ? mediaUrl : null,
+          senderId,
+          receiverId,
+        });
+
+        const roomId = getHashedRoomId(senderId, receiverId);
+        io.to(roomId).emit("messageReceived", {
+          _id: message._id,
+          text: message.text,
+          imageData: message.imageData,
+          mediaUrl: message.mediaUrl,
+          senderId,
+          createdAt: message.createdAt,
+          receiverId,
+          senderName: socket.data.user.name,
+        });
+      } catch (error) {
+        console.error("Message send failed:", error);
+        socket.emit("chat-error", {
+          message: "Unable to send message. Please try again.",
+        });
+      }
+    });
+
+    registerSocketHandler("markMessageDelivered", async ({ messageId, receiverId }) => {
       if (
         !mongoose.isValidObjectId(messageId) ||
         !mongoose.isValidObjectId(receiverId) ||
@@ -194,7 +225,8 @@ export const initalizeSocket = (server) => {
       const chat = await Chat.findOne({
         participants: { $all: [senderId, receiverId] },
       });
-      const message = chat?.messages.id(messageId);
+      const message =
+        chat && (await Message.findOne({ _id: messageId, chatId: chat._id }));
 
       // Only the intended recipient can confirm delivery of a message.
       if (
@@ -207,14 +239,14 @@ export const initalizeSocket = (server) => {
       }
 
       message.deliveredAt = new Date();
-      await chat.save();
+      await message.save();
       io.to(getHashedRoomId(senderId, receiverId)).emit("messageDelivered", {
         messageId,
         deliveredAt: message.deliveredAt,
       });
     });
 
-    socket.on("typingStart", async ({ receiverId }) => {
+    registerSocketHandler("typingStart", async ({ receiverId }) => {
       if (
         !mongoose.isValidObjectId(receiverId) ||
         !(await areAcceptedConnections(senderId, receiverId))
@@ -227,7 +259,7 @@ export const initalizeSocket = (server) => {
       });
     });
 
-    socket.on("typingStop", async ({ receiverId }) => {
+    registerSocketHandler("typingStop", async ({ receiverId }) => {
       if (
         !mongoose.isValidObjectId(receiverId) ||
         !(await areAcceptedConnections(senderId, receiverId))
@@ -240,7 +272,7 @@ export const initalizeSocket = (server) => {
       });
     });
 
-    socket.on("markMessagesRead", async ({ receiverId }) => {
+    registerSocketHandler("markMessagesRead", async ({ receiverId }) => {
       if (
         !mongoose.isValidObjectId(receiverId) ||
         !(await areAcceptedConnections(senderId, receiverId))
@@ -254,19 +286,17 @@ export const initalizeSocket = (server) => {
       if (!chat) return;
 
       const readAt = new Date();
-      const messageIds = chat.messages
-        .filter(
-          (message) =>
-            message.senderId.toString() === receiverId && !message.readAt,
-        )
-        .map((message) => {
-          message.readAt = readAt;
-          return message._id.toString();
-        });
-
+      const unread = await Message.find({
+        chatId: chat._id,
+        senderId: receiverId,
+        readAt: null,
+      }).select("_id");
+      const messageIds = unread.map((message) => message._id.toString());
       if (!messageIds.length) return;
-
-      await chat.save();
+      await Message.updateMany(
+        { _id: { $in: messageIds }, readAt: null },
+        { $set: { readAt } },
+      );
       io.to(getHashedRoomId(senderId, receiverId)).emit("messagesRead", {
         readerId: senderId,
         messageIds,
@@ -274,24 +304,11 @@ export const initalizeSocket = (server) => {
       });
     });
 
-    socket.on("disconnect", (reason) => {
-      // Find the user ID by checking which map entry has this socket.id
-      let disconnectedUserId = null;
-
-      for (const [key, value] of userOnlineList.entries()) {
-        if (value === socket.id) {
-          disconnectedUserId = key;
-          break;
-        }
-      }
-
-      if (disconnectedUserId) {
-        userOnlineList.delete(disconnectedUserId);
-
-        io.emit("status-changed", {
-          userOnlineList: Object.fromEntries(userOnlineList),
-        });
-      }
+    registerSocketHandler("disconnect", () => {
+      const sockets = userOnlineList.get(senderId);
+      sockets?.delete(socket.id);
+      if (sockets?.size === 0) userOnlineList.delete(senderId);
+      return broadcastPresence();
     });
   });
 };

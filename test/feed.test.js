@@ -28,7 +28,8 @@ describe("feed", () => {
     ]);
     const limit = vi.fn().mockResolvedValue([{ _id: "visible-user" }]);
     const skip = vi.fn().mockReturnValue({ limit });
-    const select = vi.fn().mockReturnValue({ skip });
+    const sort = vi.fn().mockReturnValue({ skip });
+    const select = vi.fn().mockReturnValue({ sort });
     findUsers.mockReturnValue({ select });
     const res = response();
 

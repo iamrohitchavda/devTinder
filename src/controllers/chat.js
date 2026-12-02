@@ -1,3 +1,4 @@
+import Message from "../models/message.js";
 import Chat from "../models/chat.js";
 import mongoose from "mongoose";
 import User from "../models/user.js";
@@ -9,30 +10,35 @@ export const getChats = async (req, res) => {
   const { receiverId } = req.params;
   const senderId = req.user._id;
   const page = Math.max(Number.parseInt(req.query.page, 10) || 1, 1);
-  const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 50, 1), 100);
+  const limit = Math.min(
+    Math.max(Number.parseInt(req.query.limit, 10) || 50, 1),
+    100,
+  );
   const skip = (page - 1) * limit;
 
   let chat = await Chat.findOne({
     participants: { $all: [senderId, receiverId] },
-  }).populate({
-    path: "messages.senderId",
-    select: "firstName lastName",
   });
 
   if (!chat) {
     chat = await Chat.create({
       participants: [senderId, receiverId],
-      messages: [],
     });
   }
 
   const clearedAt = (chat.clearedAtBy || []).find(
     ({ userId }) => userId.toString() === senderId.toString(),
   )?.clearedAt;
-  const orderedMessages = chat.messages
-    .filter((message) => !clearedAt || message.createdAt > clearedAt)
-    .sort((first, second) => first.createdAt - second.createdAt);
-  const messages = orderedMessages.slice(skip, skip + limit);
+  const filter = { chatId: chat._id };
+  if (clearedAt) filter.createdAt = { $gt: clearedAt };
+  const [messages, total] = await Promise.all([
+    Message.find(filter)
+      .sort({ createdAt: 1, _id: 1 })
+      .skip(skip)
+      .limit(limit)
+      .populate("senderId", "firstName lastName"),
+    Message.countDocuments(filter),
+  ]);
   const partner = await User.findById(receiverId).select(PUBLIC_USER_FIELDS);
 
   return success(res, 200, "Chat fetched successfully", {
@@ -41,8 +47,8 @@ export const getChats = async (req, res) => {
     pagination: {
       page,
       limit,
-      total: orderedMessages.length,
-      hasMore: skip + messages.length < orderedMessages.length,
+      total,
+      hasMore: skip + messages.length < total,
     },
   });
 };
@@ -51,11 +57,14 @@ export const clearChatForCurrentUser = async (req, res) => {
   const { receiverId } = req.params;
   const userId = req.user._id;
 
-  const chat = await Chat.findOne({ participants: { $all: [userId, receiverId] } });
+  const chat = await Chat.findOne({
+    participants: { $all: [userId, receiverId] },
+  });
 
   if (chat) {
     chat.clearedAtBy = (chat.clearedAtBy || []).filter(
-      ({ userId: clearedUserId }) => clearedUserId.toString() !== userId.toString(),
+      ({ userId: clearedUserId }) =>
+        clearedUserId.toString() !== userId.toString(),
     );
     chat.clearedAtBy.push({ userId, clearedAt: new Date() });
     await chat.save();
@@ -72,15 +81,17 @@ export const unsendMessage = async (req, res, next) => {
     return next(new AppError("Invalid message ID", 400));
   }
 
-  const chat = await Chat.findOne({ participants: { $all: [senderId, receiverId] } });
+  const chat = await Chat.findOne({
+    participants: { $all: [senderId, receiverId] },
+  });
 
-  const message = chat?.messages.id(messageId);
+  const message =
+    chat && (await Message.findOne({ _id: messageId, chatId: chat._id }));
   if (!message || message.senderId.toString() !== senderId.toString()) {
     return next(new AppError("Message not found", 404));
   }
 
-  message.deleteOne();
-  await chat.save();
+  await message.deleteOne();
   emitMessageUnsent(senderId, receiverId, messageId);
 
   return success(res, 200, "Message unsent");
